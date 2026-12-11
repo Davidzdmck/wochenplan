@@ -177,6 +177,31 @@ header{flex:0 0 auto;padding:calc(var(--safe-t) + 10px) 12px 10px;background:var
 .list::-webkit-scrollbar,#board::-webkit-scrollbar,.sheet::-webkit-scrollbar{width:7px;height:7px}
 .list::-webkit-scrollbar-thumb,#board::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
 .empty{padding:14px 4px;text-align:center;font-size:12px;color:var(--tx3)}
+
+/* ---------- Bilder ---------- */
+.card .thumbs{display:block;position:relative;margin-top:6px}
+.card .thumbs img{display:block;width:100%;height:auto;max-height:120px;min-height:36px;object-fit:cover;object-position:top;
+  border-radius:6px;border:1px solid var(--line);background:var(--panel2);pointer-events:none}
+.card .thumbs em{position:absolute;right:5px;bottom:5px;font-style:normal;font-size:11px;font-weight:600;
+  background:rgba(0,0,0,.62);color:#fff;padding:1px 6px;border-radius:6px}
+.card.done .thumbs img{opacity:.5}
+img.miss{min-height:36px}
+.imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px}
+.imgs:empty{display:none}
+.im{position:relative;aspect-ratio:1;border-radius:9px;overflow:hidden;border:1px solid var(--line);background:var(--panel2)}
+.im img{width:100%;height:100%;object-fit:cover;object-position:top;display:block;cursor:zoom-in}
+.im button{position:absolute;top:4px;right:4px;width:22px;height:22px;border-radius:50%;
+  background:rgba(0,0,0,.6);color:#fff;font-size:15px;line-height:22px;padding:0}
+.lb{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;
+  padding:calc(var(--safe-t) + 16px) 16px calc(var(--safe-b) + 16px);cursor:zoom-out}
+.lb.on{display:flex}
+.lb img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}
+.drop{outline:2px dashed var(--acc);outline-offset:-2px}
+.col.drop .list{background:var(--acc-soft)}
+.toast{position:fixed;left:50%;bottom:calc(var(--safe-b) + 18px);transform:translate(-50%,20px);z-index:300;
+  background:var(--tx);color:var(--bg);font-size:13px;padding:8px 14px;border-radius:10px;opacity:0;
+  pointer-events:none;transition:.18s}
+.toast.on{opacity:1;transform:translate(-50%,0)}
 </style>
 </head>
 <body>
@@ -206,11 +231,20 @@ header{flex:0 0 auto;padding:calc(var(--safe-t) + 10px) 12px 10px;background:var
   <div class="f"><label>Tag</label><input type="date" id="eDay">
     <div class="quick" id="eQuick"></div>
   </div>
+  <div class="f"><label>Bilder</label>
+    <div class="imgs" id="eImgs"></div>
+    <div class="quick"><button id="eAddImg">+ Bild</button></div>
+    <input type="file" id="eFile" accept="image/*" multiple hidden>
+    <p class="hint" id="eImgHint">Screenshot mit ⌘V einfügen oder hier reinziehen.</p>
+  </div>
   <div class="row">
     <button class="btn del" id="eDel" aria-label="Löschen"><svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M3 4.5h10M6.5 4.5v-1h3v1M4.5 4.5l.6 8h5.8l.6-8M6.6 6.8v3.6M9.4 6.8v3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button class="btn pri" id="eSave">Speichern</button>
   </div>
 </div>
+
+<div class="lb" id="lb"><img id="lbImg" alt=""></div>
+<div class="toast" id="toast" role="status"></div>
 
 <div class="sheet" id="settings">
   <div class="grab"></div>
@@ -344,7 +378,225 @@ function addTodo(text, day){
 function touch(t){ t.up=now(); save(); }
 function delTodo(id){
   var t=S.todos[id]; if(!t) return;
-  t.del=true; t.tx=''; t.no=''; t.up=now(); save();
+  (t.img||[]).forEach(forgetImg);
+  t.del=true; t.tx=''; t.no=''; t.img=[]; t.up=now(); save();
+}
+
+/* ============================================================
+   Bilder
+   Lokal: IndexedDB (localStorage wäre nach ein paar Screenshots voll).
+   Sync:  je Bild eine Datei im Drive-appDataFolder, die Aufgabe merkt sich nur
+          {id, fid}. Fehlt ein Bild lokal, wird es über die fid nachgeladen.
+   ============================================================ */
+var IMG_MAX=1800, IMG_Q=0.85;   // lange Kante in px, JPEG-Qualität (Screenshot-Text bleibt lesbar)
+var URLS={}, LOADING={};        // id -> objectURL, id -> laufender Ladevorgang
+var dbP=null;
+function idb(){
+  if(dbP) return dbP;
+  dbP=new Promise(function(res,rej){
+    var r=indexedDB.open('wochenplan',1);
+    r.onupgradeneeded=function(){ r.result.createObjectStore('img'); };
+    r.onsuccess=function(){ res(r.result); };
+    r.onerror=function(){ dbP=null; rej(r.error); };
+  });
+  return dbP;
+}
+function idbReq(mode, fn){
+  return idb().then(function(db){ return new Promise(function(res,rej){
+    var tx=db.transaction('img',mode), q=fn(tx.objectStore('img'));
+    tx.oncomplete=function(){ res(q.result); };
+    tx.onerror=tx.onabort=function(){ rej(tx.error); };
+  });});
+}
+function idbGet(k){ return idbReq('readonly',function(s){ return s.get(k); }).then(function(v){ return v||null; }); }
+function idbPut(k,v){ return idbReq('readwrite',function(s){ return s.put(v,k); }); }
+function idbDel(k){ return idbReq('readwrite',function(s){ return s.delete(k); }).catch(function(){}); }
+
+/* Verkleinern + als JPEG speichern. Retina-Screenshots haben sonst 3–6 MB. */
+function shrink(file){
+  return new Promise(function(res){
+    var u=URL.createObjectURL(file), im=new Image();
+    im.onload=function(){
+      URL.revokeObjectURL(u);
+      var w=im.naturalWidth, h=im.naturalHeight, s=Math.min(1, IMG_MAX/Math.max(w,h));
+      if(s===1 && file.size<500e3){ res(file); return; }
+      var c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(w*s)); c.height=Math.max(1,Math.round(h*s));
+      var x=c.getContext('2d');
+      x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height);   // transparente PNGs nicht schwarz werden lassen
+      x.drawImage(im,0,0,c.width,c.height);
+      c.toBlob(function(b){ res(b && b.size<file.size ? b : file); }, 'image/jpeg', IMG_Q);
+    };
+    im.onerror=function(){ URL.revokeObjectURL(u); res(null); };
+    im.src=u;
+  });
+}
+
+function imageFiles(dt){
+  var out=[]; if(!dt) return out;
+  [].forEach.call(dt.items||[],function(it){
+    if(it.kind==='file' && /^image\//.test(it.type)){ var f=it.getAsFile(); if(f) out.push(f); }
+  });
+  if(!out.length) [].forEach.call(dt.files||[],function(f){ if(/^image\//.test(f.type)) out.push(f); });
+  return out;
+}
+
+/* Hängt Bilder an eine Aufgabe. Liefert die Anzahl der gespeicherten Bilder. */
+function addImages(t, files){
+  if(!t || !files || !files.length) return Promise.resolve(0);
+  toast('Bild wird gespeichert …');
+  return Promise.all([].map.call(files,function(f){
+    return shrink(f).then(function(b){
+      if(!b) return null;
+      var id=uid();
+      return idbPut(id,b).then(function(){ URLS[id]=URL.createObjectURL(b); return { id:id, fid:null }; });
+    }).catch(function(){ return null; });
+  })).then(function(list){
+    list=list.filter(Boolean);
+    if(list.length){ t.img=(t.img||[]).concat(list); touch(t); toast(''); }
+    else toast('Bild konnte nicht gespeichert werden', 3000);
+    return list.length;
+  });
+}
+
+/* Bild lokal wegwerfen und die Drive-Datei zum Löschen vormerken */
+function forgetImg(im){
+  idbDel(im.id);
+  if(URLS[im.id]){ URL.revokeObjectURL(URLS[im.id]); delete URLS[im.id]; }
+  if(im.fid){
+    var q=gcList(); q.push(im.fid);
+    try{ localStorage.setItem('wb_gc', JSON.stringify(q)); }catch(e){}
+  }
+}
+function removeImg(t, id){
+  var keep=[];
+  (t.img||[]).forEach(function(im){ if(im.id===id) forgetImg(im); else keep.push(im); });
+  t.img=keep; touch(t);
+}
+/* Andere Geräte haben ein Bild entfernt: nur den lokalen Speicher aufräumen */
+function dropLocalImgs(l, r){
+  var still={}; (r.img||[]).forEach(function(im){ still[im.id]=1; });
+  (l.img||[]).forEach(function(im){
+    if(!still[im.id]){ idbDel(im.id); if(URLS[im.id]){ URL.revokeObjectURL(URLS[im.id]); delete URLS[im.id]; } }
+  });
+}
+
+function findImg(id){
+  for(var k in S.todos){ var a=S.todos[k].img; if(a) for(var i=0;i<a.length;i++) if(a[i].id===id) return a[i]; }
+  return null;
+}
+function ensureImg(im){
+  if(URLS[im.id]) return Promise.resolve(URLS[im.id]);
+  if(LOADING[im.id]) return LOADING[im.id];
+  var p=idbGet(im.id).then(function(b){
+    if(b) return b;
+    if(!im.fid || !signedIn()) return null;
+    return api('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(im.fid)+'?alt=media')
+      .then(function(r){ return r.blob(); })
+      .then(function(b){ return idbPut(im.id,b).then(function(){ return b; }); });
+  }).then(function(b){
+    delete LOADING[im.id];
+    if(!b) return null;
+    return (URLS[im.id]=URL.createObjectURL(b));
+  }).catch(function(){ delete LOADING[im.id]; return null; });
+  LOADING[im.id]=p;
+  return p;
+}
+/* Alle <img data-img> ohne src befüllen */
+function hydrate(root){
+  [].forEach.call((root||document).querySelectorAll('img[data-img]'),function(el){
+    if(el.getAttribute('src')) return;
+    var im=findImg(el.dataset.img); if(!im) return;
+    ensureImg(im).then(function(u){ if(u){ el.src=u; el.classList.remove('miss'); } else el.classList.add('miss'); });
+  });
+}
+
+/* Drive: hochladen, was noch keine fid hat (nacheinander, schont die Leitung am Handy) */
+function uploadImgs(){
+  var jobs=[];
+  for(var k in S.todos){
+    var t=S.todos[k];
+    if(!t.del) (t.img||[]).forEach(function(im){ if(!im.fid) jobs.push([t,im]); });
+  }
+  var n=0;
+  return jobs.reduce(function(p,j){
+    return p.then(function(){
+      return idbGet(j[1].id).then(function(b){
+        if(!b) return;
+        return uploadBlob('img-'+j[1].id, b).then(function(fid){ j[1].fid=fid; j[0].up=now(); n++; });
+      });
+    });
+  }, Promise.resolve()).then(function(){ if(n) save(false); return n; });
+}
+function uploadBlob(name, blob){
+  var b='-wb'+uid();
+  var meta={ name:name, parents:['appDataFolder'] };
+  var body=new Blob([
+    '--'+b+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(meta)+'\r\n',
+    '--'+b+'\r\nContent-Type: '+(blob.type||'image/jpeg')+'\r\n\r\n', blob, '\r\n--'+b+'--'
+  ]);
+  return api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+    { method:'POST', headers:{'Content-Type':'multipart/related; boundary='+b}, body:body })
+    .then(function(r){ return r.json(); }).then(function(j){ return j.id; });
+}
+function gcList(){ try{ return JSON.parse(localStorage.getItem('wb_gc')||'[]'); }catch(e){ return []; } }
+function gcDrive(){
+  var q=gcList(); if(!q.length) return Promise.resolve();
+  return Promise.all(q.map(function(fid){
+    return api('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fid),{ method:'DELETE' })
+      .then(function(){ return fid; })
+      .catch(function(e){ return /^404/.test(String(e.message)) ? fid : null; });   // schon weg = erledigt
+  })).then(function(done){
+    var left=gcList().filter(function(f){ return done.indexOf(f)<0; });
+    try{ localStorage.setItem('wb_gc', JSON.stringify(left)); }catch(e){}
+  });
+}
+
+/* Wohin kommt ein eingefügter Screenshot? Handy: sichtbare Spalte. Mac: Spalte unter der Maus, sonst Inbox. */
+function targetDay(){
+  if(S.mobile){
+    var b=$('board'), col=b.children[Math.round(b.scrollLeft/b.clientWidth)];
+    return col ? (col.dataset.day||null) : null;
+  }
+  return S.hoverDay ? S.hoverDay : null;
+}
+function newFromImages(files, day, inp){
+  var title=inp && inp.value.trim();
+  if(inp) inp.value='';
+  var t=addTodo(title||'Screenshot', day);
+  addImages(t, files).then(function(n){
+    if(!n){ delTodo(t.id); render(); return; }
+    render();
+    if(!title){ openEdit(t.id); setTimeout(function(){ $('eTx').select(); },150); }   // gleich benennen
+  });
+}
+
+/* Kleine Statusmeldung unten */
+var toastT=null;
+function toast(msg, ms){
+  var el=$('toast'); if(!el) return;
+  clearTimeout(toastT);
+  el.textContent=msg||''; el.classList.toggle('on', !!msg);
+  if(msg && ms) toastT=setTimeout(function(){ el.classList.remove('on'); }, ms);
+}
+
+/* Lightbox */
+function openLb(id){
+  var im=findImg(id); if(!im) return;
+  ensureImg(im).then(function(u){ if(!u) return; $('lbImg').src=u; $('lb').classList.add('on'); });
+}
+function closeLb(){ $('lb').classList.remove('on'); $('lbImg').removeAttribute('src'); }
+
+function renderEditImgs(){
+  var t=S.todos[S.editId], box=$('eImgs'); if(!t||!box) return;
+  box.innerHTML=(t.img||[]).map(function(im){
+    var u=URLS[im.id];
+    return '<div class="im"><img alt="" data-img="'+esc(im.id)+'"'+(u?' src="'+u+'"':'')+'>'
+      +'<button data-rm="'+esc(im.id)+'" aria-label="Bild entfernen">×</button></div>';
+  }).join('');
+  $('eImgHint').textContent = S.mobile ? 'Foto oder Screenshot über „+ Bild" wählen.'
+    : 'Screenshot mit ⌘V einfügen oder hier reinziehen.';
+  hydrate(box);
 }
 
 /* ============================================================
@@ -354,7 +606,7 @@ function redirectUri(){ return location.origin+location.pathname; }
 
 function authUrl(prompt){
   var st=uid()+uid();
-  try{ sessionStorage.setItem('wb_state', st); }catch(e){}
+  try{ localStorage.setItem('wb_state', st); }catch(e){}
   var p=new URLSearchParams({
     client_id: clientId(),
     redirect_uri: redirectUri(),
@@ -364,6 +616,9 @@ function authUrl(prompt){
     state: st
   });
   if(prompt) p.set('prompt', prompt);
+  // Mit mehreren Google-Konten scheitert der stille Refresh ohne Hinweis auf das Konto
+  var hint=null; try{ hint=localStorage.getItem('wb_hint'); }catch(e){}
+  if(prompt==='none' && hint) p.set('login_hint', hint);
   return 'https://accounts.google.com/o/oauth2/v2/auth?'+p.toString();
 }
 
@@ -375,14 +630,14 @@ function readHash(){
   var ok=false;
   if(at){
     var st=h.get('state'), want=null;
-    try{ want=sessionStorage.getItem('wb_state'); }catch(e){}
-    if(!want || st===want){
+    try{ want=localStorage.getItem('wb_state'); }catch(e){}
+    if(want && st===want){   // nur Tokens annehmen, die diese App selbst angefordert hat
       S.tok={ at:at, exp: now()+(parseInt(h.get('expires_in')||'3600',10)-120)*1000 };
       try{ localStorage.setItem(LS.tok, JSON.stringify(S.tok)); }catch(e){}
       ok=true;
     }
   }
-  try{ sessionStorage.removeItem('wb_state'); }catch(e){}
+  try{ localStorage.removeItem('wb_state'); }catch(e){}
   history.replaceState(null,'',redirectUri());
   if(err) try{ sessionStorage.setItem('wb_silent_fail','1'); }catch(e){}
   return ok;
@@ -407,8 +662,16 @@ function ensureToken(){
   if(failed) return false;
   if(!localStorage.getItem('wb_connected')) return false;
   if(document.visibilityState!=='visible') return false;
+  // Nicht mitten aus einer Eingabe, einem offenen Dialog oder einem Drag wegnavigieren
+  if(userBusy()){ S.pendingAuth=true; return false; }
   location.href = authUrl('none');
   return false;
+}
+function userBusy(){
+  var a=document.activeElement;
+  return !!(D && D.active)
+    || $('edit').classList.contains('on') || $('settings').classList.contains('on') || $('lb').classList.contains('on')
+    || !!(a && a.matches && a.matches('input,textarea') && a.value);
 }
 
 /* Authentifizierter Fetch */
@@ -429,14 +692,16 @@ function findFile(){
   if(S.fileId) return Promise.resolve(S.fileId);
   var u='https://www.googleapis.com/drive/v3/files?spaces=appDataFolder'
       + '&q='+encodeURIComponent("name='"+FILE_NAME+"' and trashed=false")
-      + '&fields=files(id)&pageSize=1';
+      + '&fields=files(id)&orderBy=createdTime&pageSize=1';   // bei Dubletten immer dieselbe
   return api(u).then(function(r){ return r.json(); }).then(function(j){
     S.fileId=(j.files&&j.files[0])?j.files[0].id:null; return S.fileId;
   });
 }
+/* Fehler hier NICHT schlucken: sonst würde ein Netzwerkfehler wie "keine Datei" aussehen
+   und die lokale Fassung die Drive-Datei überschreiben (Datenverlust am anderen Gerät). */
 function readFile(id){
   return api('https://www.googleapis.com/drive/v3/files/'+id+'?alt=media')
-    .then(function(r){ return r.json(); }).catch(function(){ return null; });
+    .then(function(r){ return r.json(); });
 }
 function writeFile(payload){
   var body=JSON.stringify(payload);
@@ -454,11 +719,13 @@ function writeFile(payload){
 }
 
 function merge(remote){
-  var changedLocal=false, changedRemote=false;
+  var changedLocal=false, changedRemote=false, cut=now()-30*864e5;
   var rt=(remote&&remote.todos)||{};
   for(var id in rt){
     var r=rt[id], l=S.todos[id];
-    if(!l || (r.up||0)>(l.up||0)){ S.todos[id]=r; changedLocal=true; }
+    // Abgelaufene Löschmarke: nicht zurückholen, Datei wird beim Schreiben bereinigt
+    if(r.del && (r.up||0)<cut){ changedRemote=true; continue; }
+    if(!l || (r.up||0)>(l.up||0)){ if(l) dropLocalImgs(l,r); S.todos[id]=r; changedLocal=true; }
     else if((l.up||0)>(r.up||0)) changedRemote=true;
   }
   for(var id2 in S.todos){ if(!(id2 in rt)) changedRemote=true; }
@@ -470,21 +737,35 @@ function prune(){
 }
 
 function syncDrive(){
-  if(S.busy) return Promise.resolve();
+  // Läuft schon einer: danach nochmal, sonst bleibt eine Änderung von währenddessen liegen
+  if(S.busy){ S.again=true; return Promise.resolve(); }
   if(!signedIn()){ if(!ensureToken()) return Promise.resolve(); }
-  S.busy=true; setDot('sync');
-  return findFile()
+  S.busy=true; S.again=false; setDot('sync');
+  var m;
+  return gcDrive()
+    .then(findFile)
     .then(function(id){ return id ? readFile(id) : null; })
     .then(function(remote){
-      var m=merge(remote);
+      m=merge(remote);
       prune();
       if(m.local){ save(false); render(); }
-      if(m.remote || !remote) return writeFile({ v:1, up:now(), todos:S.todos });
+      if(!remote) m.remote=true;
+      return uploadImgs();   // Bilder zuerst hoch, damit nie eine fid ohne Datei im JSON steht
     })
-    .then(function(){ S.busy=false; setDot('ok'); try{localStorage.setItem('wb_sync',String(now()));}catch(e){} })
+    .then(function(n){
+      if(n) m.remote=true;
+      if(m.remote) return writeFile({ v:1, up:now(), todos:S.todos });
+    })
+    .then(function(){
+      S.busy=false; setDot('ok'); try{localStorage.setItem('wb_sync',String(now()));}catch(e){}
+      if(m && m.local) hydrate(document);
+      if(S.again) setTimeout(syncDrive, 50);
+    })
     .catch(function(e){
       S.busy=false;
-      setDot(String(e.message).indexOf('auth')>=0 ? '' : 'err');
+      var msg=String(e&&e.message);
+      if(/^404/.test(msg)) S.fileId=null;          // Datei gelöscht: beim nächsten Mal neu suchen
+      setDot(msg.indexOf('auth')>=0 ? '' : 'err');
       renderAuth();
     });
 }
@@ -496,10 +777,14 @@ function loadCalendar(force){
   if(!signedIn() || !OPT.showCal) return Promise.resolve();
   if(!force && now()-S.lastCal < 120000) return Promise.resolve();
   S.lastCal=now();
+  var seq=S.calSeq=(S.calSeq||0)+1;   // schnelles Wochenblättern: nur die letzte Antwort zählt
   var from=addDays(S.anchor,-7), to=addDays(S.anchor,21);
   return api('https://www.googleapis.com/calendar/v3/users/me/calendarList?fields=items(id,selected,primary)')
     .then(function(r){ return r.json(); })
     .then(function(j){
+      (j.items||[]).forEach(function(c){
+        if(c.primary) try{ localStorage.setItem('wb_hint', c.id); }catch(e){}   // ID des Hauptkalenders = Mailadresse
+      });
       var cals=(j.items||[]).filter(function(c){ return c.selected||c.primary; }).slice(0,12);
       return Promise.all(cals.map(function(c){
         var u='https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(c.id)+'/events'
@@ -511,6 +796,7 @@ function loadCalendar(force){
       }));
     })
     .then(function(res){
+      if(seq!==S.calSeq) return;
       var map={};
       res.forEach(function(j){ (j.items||[]).forEach(function(e){
         if(e.status==='cancelled') return;
@@ -570,8 +856,15 @@ function renderAuth(){
 function cardHtml(t){
   return '<div class="card'+(t.done?' done':'')+'" data-id="'+t.id+'">'
     +'<div class="chk" data-act="chk"><svg viewBox="0 0 10 10" fill="none"><path d="M1.4 5.2 3.8 7.6 8.6 2.4" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
-    +'<div class="tx">'+esc(t.tx)+(t.no?'<span class="meta">'+esc(t.no.split('\n')[0]).slice(0,90)+'</span>':'')+'</div>'
+    +'<div class="tx">'+esc(t.tx)+(t.no?'<span class="meta">'+esc(t.no.split('\n')[0].slice(0,90))+'</span>':'')
+    +thumbHtml(t)+'</div>'
     +'</div>';
+}
+function thumbHtml(t){
+  var a=t.img||[]; if(!a.length) return '';
+  var im=a[0], u=URLS[im.id];
+  return '<span class="thumbs"><img alt="" draggable="false" data-img="'+esc(im.id)+'"'+(u?' src="'+u+'"':'')+'>'
+    +(a.length>1?'<em>+'+(a.length-1)+'</em>':'')+'</span>';
 }
 function evHtml(e){
   return '<div class="ev"><div class="bar"></div><div class="et"><b>'+esc(e.ttl)+'</b>'
@@ -592,6 +885,15 @@ function colHtml(key, head, sub, cls, evs){
 }
 
 function render(){
+  // Während eines Drags nicht neu aufbauen: die gezogene Karte würde aus dem DOM fliegen
+  if(D && D.active){ S.dirty=true; return; }
+  S.dirty=false;
+  // Halb getippte Quick-Add-Eingaben überleben den Neuaufbau (Sync/Kalender rendern im Hintergrund)
+  var typed={}, focus=null, act=document.activeElement;
+  [].forEach.call(document.querySelectorAll('#board .add input'),function(inp){
+    if(inp.value) typed[inp.dataset.day]=inp.value;
+    if(inp===act) focus={ day:inp.dataset.day, s:inp.selectionStart, e:inp.selectionEnd };
+  });
   S.mobile = window.innerWidth<=760;
   var mon=S.anchor, tdy=ymd(new Date());
   var days=OPT.weekend?7:5;
@@ -610,9 +912,15 @@ function render(){
   var sl=b.scrollLeft;
   b.innerHTML=html;
   b.scrollLeft=sl;
+  [].forEach.call(b.querySelectorAll('.add input'),function(inp){
+    var d=inp.dataset.day;
+    if(d in typed) inp.value=typed[d];
+    if(focus && focus.day===d){ inp.focus({preventScroll:true}); try{ inp.setSelectionRange(focus.s,focus.e); }catch(e){} }
+  });
+  hydrate(b);
 
   // Mobile-Tabs
-  var tb=$('tabs'), th='<button class="tab" data-i="0"><b>·</b>Inbox<div class="pip'
+  var tb=$('tabs'), th='<button class="tab" data-i="0" data-day=""><b>·</b>Inbox<div class="pip'
     +(forDay(null).filter(function(t){return !t.done;}).length?'':' none')+'"></div></button>';
   for(var j=0;j<days;j++){
     var dd=addDays(mon,j), kk=ymd(dd);
@@ -786,6 +1094,7 @@ function closeSheets(){
   $('ov').classList.remove('on');
   $('edit').classList.remove('on'); $('settings').classList.remove('on');
   S.editId=null;
+  if(S.pendingAuth){ S.pendingAuth=false; setTimeout(syncDrive, 400); }
 }
 function openEdit(id){
   var t=S.todos[id]; if(!t) return;
@@ -800,13 +1109,14 @@ function openEdit(id){
   [].forEach.call($('eQuick').children,function(b){
     b.onclick=function(){ $('eDay').value=b.dataset.d; };
   });
+  renderEditImgs();
   openSheet($('edit'));
   if(!S.mobile) setTimeout(function(){ $('eTx').focus(); },120);
 }
 function saveEdit(){
   var t=S.todos[S.editId]; if(!t){ closeSheets(); return; }
   var tx=$('eTx').value.trim();
-  if(!tx){ delTodo(t.id); closeSheets(); render(); return; }
+  if(!tx && !(t.img&&t.img.length)){ delTodo(t.id); closeSheets(); render(); return; }
   var nd=$('eDay').value||null;
   if(nd!==t.day){ t.day=nd; t.ord=nextOrd(nd); }
   t.tx=tx; t.no=$('eNo').value.trim();
@@ -844,7 +1154,7 @@ function bind(){
     }
   });
   b.addEventListener('keydown',function(e){
-    if(e.key!=='Enter') return;
+    if(e.key!=='Enter' || e.isComposing) return;
     var inp=e.target.closest('.add input'); if(!inp) return;
     var v=inp.value.trim(); if(!v) return;
     var day=inp.dataset.day||null;
@@ -869,7 +1179,66 @@ function bind(){
   $('ov').onclick=closeSheets;
   $('eSave').onclick=saveEdit;
   $('eDel').onclick=function(){ if(S.editId){ delTodo(S.editId); closeSheets(); render(); } };
-  $('eTx').addEventListener('keydown',function(e){ if(e.key==='Enter'){ e.preventDefault(); saveEdit(); } });
+  $('eTx').addEventListener('keydown',function(e){ if(e.key==='Enter' && !e.isComposing){ e.preventDefault(); saveEdit(); } });
+
+  // Bilder im Bearbeiten-Dialog
+  $('eAddImg').onclick=function(){ $('eFile').click(); };
+  $('eFile').addEventListener('change',function(){
+    var t=S.todos[S.editId], files=[].slice.call(this.files||[]);
+    this.value='';
+    addImages(t, files).then(function(){ renderEditImgs(); render(); });
+  });
+  $('eImgs').addEventListener('click',function(e){
+    var rm=e.target.closest('[data-rm]');
+    if(rm){ var t=S.todos[S.editId]; if(t){ removeImg(t, rm.dataset.rm); renderEditImgs(); render(); } return; }
+    var im=e.target.closest('img[data-img]'); if(im) openLb(im.dataset.img);
+  });
+  $('lb').onclick=closeLb;
+
+  // Einfügen (⌘V): im Dialog an die offene Aufgabe, sonst neue Aufgabe in der Spalte unter der Maus
+  document.addEventListener('paste',function(e){
+    var files=imageFiles(e.clipboardData); if(!files.length) return;
+    var tg=e.target, txt=e.clipboardData.getData('text/plain');
+    var inText=tg && tg.matches && tg.matches('input,textarea');
+    if(inText && txt && !tg.closest('.add')) return;     // Text in ein Textfeld: normal einfügen
+    if($('settings').classList.contains('on')) return;
+    e.preventDefault();
+    if($('edit').classList.contains('on')){
+      addImages(S.todos[S.editId], files).then(function(){ renderEditImgs(); render(); });
+      return;
+    }
+    var inp=tg && tg.closest && tg.closest('#board .add input');
+    newFromImages(files, inp ? (inp.dataset.day||null) : targetDay(), inp);
+  });
+
+  // Dateien aus dem Finder / vom Schreibtisch reinziehen
+  var dropEl=null;
+  function hasFiles(e){ return e.dataTransfer && [].indexOf.call(e.dataTransfer.types||[],'Files')>=0; }
+  function mark(el){ if(dropEl===el) return; if(dropEl) dropEl.classList.remove('drop'); dropEl=el; if(el) el.classList.add('drop'); }
+  function dropTarget(e){
+    if($('edit').classList.contains('on')) return $('edit');
+    return e.target.closest && (e.target.closest('#board .card') || e.target.closest('#board .col'));
+  }
+  document.addEventListener('dragover',function(e){
+    if(!hasFiles(e)) return;
+    e.preventDefault();                                   // sonst öffnet der Browser das Bild
+    e.dataTransfer.dropEffect='copy';
+    mark(dropTarget(e)||null);
+  });
+  document.addEventListener('dragleave',function(e){ if(!e.relatedTarget) mark(null); });
+  document.addEventListener('drop',function(e){
+    if(!hasFiles(e)) return;
+    e.preventDefault();
+    var el=dropTarget(e); mark(null);
+    var files=imageFiles(e.dataTransfer); if(!files.length) return;
+    if(el && el.id==='edit'){ addImages(S.todos[S.editId], files).then(function(){ renderEditImgs(); render(); }); return; }
+    if(el && el.classList.contains('card')){ addImages(S.todos[el.dataset.id], files).then(render); return; }
+    newFromImages(files, el ? (el.dataset.day||null) : targetDay(), null);
+  });
+  b.addEventListener('mouseover',function(e){
+    var c=e.target.closest('.col'); if(c) S.hoverDay=c.dataset.day;
+  });
+  b.addEventListener('mouseleave',function(){ S.hoverDay=undefined; });
   $('sClose').onclick=closeSheets;
   $('sCid').addEventListener('change',function(){
     var v=$('sCid').value.trim();
@@ -897,8 +1266,10 @@ function bind(){
   b.addEventListener('scroll',function(){ clearTimeout(st); st=setTimeout(syncTabs,60); },{passive:true});
 
   document.addEventListener('keydown',function(e){
-    if(e.key==='Escape') closeSheets();
+    if(e.key==='Escape'){ if($('lb').classList.contains('on')) closeLb(); else closeSheets(); return; }
     if(e.target.matches('input,textarea')) return;
+    if(e.metaKey || e.ctrlKey || e.altKey) return;         // ⌘T, ⌘←, … gehören dem Browser
+    if($('ov').classList.contains('on') || $('lb').classList.contains('on')) return;
     if(e.key==='ArrowLeft') $('prev').click();
     if(e.key==='ArrowRight') $('next').click();
     if(e.key==='t') gotoToday();

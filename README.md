@@ -1,8 +1,8 @@
 # Wochenplan
 
 Eine kleine Wochenansicht für Aufgaben — Karten per Hand in die Tage schieben,
-Google-Kalender-Termine werden daneben eingeblendet, Sync zwischen Mac und iPhone
-über deinen eigenen Google Drive.
+Screenshots und Bilder direkt an Aufgaben hängen, Google-Kalender-Termine werden
+daneben eingeblendet, Sync zwischen Mac und iPhone über deinen eigenen Google Drive.
 
 Kein Server, kein Build, keine Datenbank, keine laufenden Kosten.
 Drei Dateien plus Icons, alles statisch.
@@ -15,6 +15,11 @@ Drei Dateien plus Icons, alles statisch.
    Branch: `main`, Ordner: `/ (root)` → Save.
 2. Nach ein paar Minuten läuft die Seite unter:
    `https://DEIN-NAME.github.io/wochenplan/`
+
+> GitHub Pages aus einem **privaten** Repo geht nur mit GitHub Pro.
+> Im Repo liegt nichts Persönliches (keine Aufgaben, keine Schlüssel), ein
+> öffentliches Repo ist also unkritisch. Die Daten liegen nur im Browser und im
+> eigenen Google Drive.
 
 Ab hier funktioniert schon alles — nur eben pro Gerät getrennt gespeichert.
 Für Kalender und Sync kommt Schritt 2.
@@ -94,9 +99,15 @@ Danach startet sie ohne Browserleiste wie eine App.
 | Erledigt | Kästchen links |
 | Woche wechseln | Pfeile oben, oder **←** / **→**; **t** springt auf heute |
 | Inbox | Ganz links: alles ohne festen Tag |
+| Screenshot als Aufgabe (Mac) | **⌘⇧⌃4** (Screenshot in die Zwischenablage), dann über der gewünschten Spalte **⌘V**. Ohne Maus über einer Spalte landet er in der Inbox |
+| Screenshot in eine Spalte | Ins „+ Aufgabe"-Feld klicken, Titel tippen, **⌘V** |
+| Bild an eine Aufgabe | Aufgabe öffnen und **⌘V**, oder Datei aus dem Finder auf die Karte ziehen, oder **+ Bild** |
+| Bild aus dem Finder als neue Aufgabe | Datei auf eine Spalte ziehen |
+| Bild groß ansehen | Aufgabe öffnen, Bild antippen. **Esc** schließt |
+| Bild am iPhone | Aufgabe öffnen → **+ Bild** → Fotos oder Kamera |
 
 In den Einstellungen: erledigte Aufgaben ausblenden, Kalender ein/aus,
-Wochenende ein/aus, Export als JSON.
+Wochenende ein/aus, Export als JSON (nur Text, ohne Bilder).
 
 ---
 
@@ -108,6 +119,11 @@ Wochenende ein/aus, Export als JSON.
   nicht lesbar. Zusammengeführt wird pro Aufgabe: die zuletzt geänderte Version
   gewinnt. Gelöschtes bleibt 30 Tage als Marker liegen, damit es nicht vom anderen
   Gerät zurückkommt.
+- **Bilder** werden beim Einfügen auf maximal 1800 px verkleinert (JPEG), damit ein
+  Retina-Screenshot nicht 5 MB groß ist. Lokal liegen sie in IndexedDB, für den Sync
+  als einzelne Dateien im selben App-Ordner. Die Aufgabe merkt sich nur die Datei-ID,
+  das andere Gerät lädt das Bild beim ersten Anzeigen nach. Entfernte Bilder werden
+  auch im Drive gelöscht. Ohne Google-Verbindung bleiben Bilder auf dem Gerät.
 - **Kalender** wird nur gelesen (`calendar.readonly`), nichts wird geschrieben.
   Termine werden nicht gespeichert, nur eine Stunde lang zwischengespeichert.
 - **Login** läuft über einen normalen OAuth-Redirect statt über ein Popup — Popups
@@ -124,10 +140,12 @@ Wochenende ein/aus, Export als JSON.
 | „App nicht überprüft" | Normal im Testmodus → *Erweitert* → *Weiter zu …* |
 | Login-Schleife | Drittanbieter-Cookies für `accounts.google.com` erlauben |
 | Keine Termine | Calendar API aktiviert? In Google Kalender müssen die Kalender sichtbar sein |
-| Alte Version nach Update | Die App cacht sich selbst: in `sw.js` die Zeile `var V = 'wp-v1'` auf `wp-v2` erhöhen |
+| Alte Version nach Update | Die App cacht sich selbst: in `sw.js` die Zeile `var V = 'wp-v2'` hochzählen |
+| Bild zeigt nur graue Fläche | Auf diesem Gerät noch nicht geladen und nicht mit Google verbunden |
+| Sync muss jede Stunde neu verbunden werden | Mehrere Google-Konten im Browser. Die App merkt sich das Konto beim ersten Kalender-Laden, „Kalender anzeigen" muss dafür an sein |
 
 ## Änderungen
 
-Alles steckt in `index.html` (HTML, CSS, JS in einer Datei, ~935 Zeilen, kommentiert).
+Alles steckt in `index.html` (HTML, CSS, JS in einer Datei, kommentiert).
 Nach einer Änderung in `sw.js` die Version hochzählen, sonst zeigt die Homescreen-App
 noch die alte Fassung.
